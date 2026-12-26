@@ -62,6 +62,7 @@
 #include "snapshot.h"
 #include "types.h"
 #include "util.h"
+#include "vicii.h"
 
 #define CARTRIDGE_INCLUDE_PRIVATE_API
 #include "reu.h"
@@ -243,18 +244,24 @@ static unsigned int reu_int_num;
 
 /*! \brief interface for BA interaction with CPU & VICII, used for x64sc */
 struct reu_ba_s {
-    reu_ba_check_callback_t *check; /*!< function that returns non zero when VICII uses the bus */
+    reu_ba_check_callback_t *check; /*!< function that returns non zero when VICII uses the bus: 1, or 2 in a cycle in which BA goes low too late for the REU to wait */
     reu_ba_steal_callback_t *steal; /*!< function that increments main clock as long as VICII uses the bus */
+    reu_ba_read_callback_t *read_low; /*!< function that reads from the host as a newer C64 does it while BA is low */
     int *cpu_ba;                    /*!< pointer to main cpu ba flags */
     int cpu_ba_mask;                /*!< mask we should use in cpu_ba when REU DMA is active */
     /* internal */
     int enabled;                    /*!< flag that indicates if the above functions / variables have been registered, used to choose between x64 or x64sc hacks */
     int delay;
     int last_cycle;
+    int state;                      /*!< BA in the cycle of maincpu_clk: 0 = high, 1 = low, 2 = goes low too late for the REU to wait */
+    int ram_under_io;               /*!< flag: with BA low, a read from the I/O area gets the RAM under it */
+    int low;                        /*!< cycles in a row with BA low, up to the cycle of maincpu_clk */
+    int pause;                      /*!< the same, up to the cycle before */
+    int low_at_command;             /*!< flag: BA was low already in the cycle in which the command was written */
 };
 
 static struct reu_ba_s reu_ba = {
-    NULL, NULL, NULL, 0, 0, 0, 0
+    NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
 static int reu_write_image = 0;
@@ -632,6 +639,12 @@ void reu_ba_register(reu_ba_check_callback_t *ba_check,
     reu_ba.enabled = 1;
 }
 
+/*! \brief register the function that reads from the host while BA is low */
+void reu_ba_register_read(reu_ba_read_callback_t *ba_low_read)
+{
+    reu_ba.read_low = ba_low_read;
+}
+
 /*! \brief reset the REU */
 void reu_reset(void)
 {
@@ -862,7 +875,8 @@ inline static void reu_clk_inc_post_write(void)
 {
     if (reu_ba.enabled) {
         maincpu_clk++;
-        if (reu_ba.check()) {
+        reu_ba.state = reu_ba.check();
+        if (reu_ba.state == 1) {
             reu_ba.delay++;
         } else {
             reu_ba.delay = 0;
@@ -871,6 +885,7 @@ inline static void reu_clk_inc_post_write(void)
         if (reu_ba.last_cycle) {
             reu_ba.steal();
             reu_ba.delay = 0;
+            reu_ba.state = 0;
         }
     }
 }
@@ -882,10 +897,58 @@ inline static void reu_clk_inc_post_read(void)
         /* add one cycle */
         maincpu_clk++;
         /* steal more cycles while BA is pulled low by the VICII */
-        if (reu_ba.check()) {
+        reu_ba.state = reu_ba.check();
+        if (reu_ba.state == 1) {
             reu_ba.steal();
+            reu_ba.state = 0;
         }
     }
+}
+
+/*! \brief go on to the next cycle and look at BA, for the transfers of x64sc that pause as a 17xx does */
+inline static void reu_ba_next_cycle(void)
+{
+    int ba;
+
+    maincpu_clk++;
+    ba = reu_ba.check();
+    if (ba == 2 && reu_ba.state == 1) {
+        /* BA is low already */
+        ba = 1;
+    }
+    reu_ba.pause = reu_ba.low;
+    reu_ba.low = (ba == 1) ? reu_ba.low + 1 : 0;
+    reu_ba.state = ba;
+}
+
+/*! \brief tell if a read with BA low gets the RAM under the I/O area
+
+  The tables of the reutiming2 test programs come from two machines. The one with an
+  "old" VIC-II read the I/O area in such a cycle, the other one the RAM under it.
+*/
+static int reu_ba_ram_under_io(void)
+{
+    int model;
+
+    if (resources_get_int("VICIIModel", &model) < 0) {
+        return 0;
+    }
+    return model == VICII_MODEL_8565 || model == VICII_MODEL_8562;
+}
+
+/*! \brief read a byte from the host, in the cycle of maincpu_clk
+
+  \param ba_low
+    Not 0 if BA is low in that cycle, or goes low in it. A C64 with one of the newer
+    VIC-II does not select the I/O area then; the REU gets the RAM under it. This is
+    the byte in which the two sets of tables of the reutiming2 test programs differ.
+*/
+inline static uint8_t reu_host_read(uint16_t host_addr, int ba_low)
+{
+    if (ba_low && reu_ba.ram_under_io && reu_ba.read_low != NULL) {
+        return reu_ba.read_low(host_addr);
+    }
+    return mem_dma_read(host_addr);
 }
 
 /*! \brief read the REU register values without side effects
@@ -1290,7 +1353,7 @@ static void reu_dma_host_to_reu(uint16_t host_addr, unsigned int reu_addr, int h
     while (len) {
         nonsc_reu_clk_inc_pre();
         machine_handle_pending_alarms(0);
-        value = mem_dma_read(host_addr);
+        value = reu_host_read(host_addr, reu_ba.state);
         reu_clk_inc_post_read();
         DEBUG_LOG(DEBUG_LEVEL_TRANSFER_LOW_LEVEL, (reu_log, "Transferring byte: %x from main $%04X to ext $%05X.", value, host_addr, reu_addr));
 
@@ -1303,6 +1366,50 @@ static void reu_dma_host_to_reu(uint16_t host_addr, unsigned int reu_addr, int h
     reu_dma_update_regs(host_addr, reu_addr, ++len, REU_REG_R_STATUS_END_OF_BLOCK);
     /* the last value written to the REU will stay in the latch that drives the bus */
     floating_bus_value = value;
+}
+
+/*! \brief DMA operation writing from the REU to the host, on x64sc
+
+  As in a swap, a 17xx does one more access after a write when BA has gone low. Its
+  last byte does not get that access: it waits for the end of the pause. This is what
+  the pictures of the reutiming2 test programs c, c2, d and d2 show.
+
+  The parameters are those of reu_dma_reu_to_host().
+*/
+static void reu_dma_reu_to_host_sc(uint16_t host_addr, unsigned int reu_addr, int host_step, int reu_step, int len)
+{
+    uint8_t value;
+    int wrote = 0;      /* the cycle before was a write, with BA high */
+
+    reu_ba.low = 0;
+    reu_ba.pause = 0;
+
+    while (len) {
+        if (len == 1 || !wrote) {
+            while (reu_ba.state == 1) {
+                reu_ba_next_cycle();
+            }
+        }
+        DEBUG_LOG(DEBUG_LEVEL_TRANSFER_LOW_LEVEL, (reu_log, "Transferring byte: %x from ext $%05X to main $%04X.", reu_ram[reu_addr % reu_size], reu_addr, host_addr));
+        machine_handle_pending_alarms(0);
+        floating_bus_value = value = read_from_reu(reu_addr);
+        mem_dma_store(host_addr, value);
+        wrote = (reu_ba.state != 1);
+        reu_ba_next_cycle();
+        machine_handle_pending_alarms(0);
+        host_addr = (host_addr + host_step) & 0xffff;
+        reu_addr = increment_reu_with_wrap_around(reu_addr, reu_step);
+        len--;
+    }
+    /* the CPU waits for the VIC-II as well */
+    while (reu_ba.state == 1) {
+        reu_ba_next_cycle();
+    }
+    machine_handle_pending_alarms(0);
+    DEBUG_LOG(DEBUG_LEVEL_REGISTER2, (reu_log, "END OF BLOCK"));
+    reu_dma_update_regs(host_addr, reu_addr, ++len, REU_REG_R_STATUS_END_OF_BLOCK);
+    /* see reu_dma_reu_to_host() */
+    floating_bus_value = read_from_reu(reu_addr);
 }
 
 /*! \brief DMA operation writing from the REU to the host
@@ -1356,6 +1463,99 @@ static void reu_dma_reu_to_host(uint16_t host_addr, unsigned int reu_addr, int h
        here without an additional check, since it checks for the valid range
        internally and will return the latched value for invalid addresses. */
     floating_bus_value = read_from_reu(reu_addr);
+}
+
+/* The pause of a bad line, in cycles with BA low */
+#define REU_BAD_LINE_CYCLES 43
+
+/*! \brief DMA operation swaping data between host and REU, on x64sc
+
+  How a 17xx pauses for the VIC-II in a swap is taken from the tables of the test
+  programs in testprogs/REU/reutiming2, which were recorded on real units:
+
+  - After a read it stops as soon as BA is low. After a write it does one more access
+    first, so the read of the next byte may fall in the first cycle with BA low. The
+    write then comes in the first cycle after the pause.
+  - If BA goes low between the read and the write of a byte, the byte is read again
+    after the pause, and then written.
+  - The same happens after a pause that is longer than that of a bad line, if the read
+    fell in the first cycle with BA low.
+  - If that read was the one of the last byte, the write is done in the next cycle,
+    before the VIC-II takes the bus, and the CPU goes on in the first cycle after the
+    pause.
+
+  The parameters are those of reu_dma_swap().
+*/
+static void reu_dma_swap_sc(uint16_t host_addr, unsigned int reu_addr, int host_step, int reu_step, int len)
+{
+    uint8_t value_from_reu;
+    uint8_t value_from_c64;
+    int wrote = 0;      /* the cycle before was a write, with BA high */
+    int read_low;       /* the read was in a cycle with BA low */
+    int read_again;
+    int waited;         /* cycles the write has waited for the VIC-II */
+
+    reu_ba.low = 0;
+    reu_ba.pause = 0;
+
+    while (len) {
+        value_from_reu = read_from_reu(reu_addr);
+
+        if (!wrote) {
+            while (reu_ba.state == 1) {
+                reu_ba_next_cycle();
+            }
+        }
+        read_again = 0;
+        for (;;) {
+            machine_handle_pending_alarms(0);
+            value_from_c64 = reu_host_read(host_addr, reu_ba.state);
+            read_low = (reu_ba.state != 0);
+            waited = 0;
+            reu_ba_next_cycle();
+
+            /* wait for the cycle of the write */
+            while (reu_ba.state == 1) {
+                if (!read_low) {
+                    read_again = 1;
+                } else if (len == 1 && reu_ba.low <= 2) {
+                    break;
+                }
+                reu_ba_next_cycle();
+                if (read_low && ++waited == 1) {
+                    /* the last cycle before the VIC-II takes the bus: what the REU
+                       keeps of the byte is what is on the bus now */
+                    machine_handle_pending_alarms(0);
+                    value_from_c64 = reu_host_read(host_addr, 1);
+                }
+            }
+            if (reu_ba.state == 1) {
+                break;
+            }
+            if (!read_again && !(read_low && reu_ba.pause > REU_BAD_LINE_CYCLES)) {
+                break;
+            }
+            read_again = 0;
+        }
+
+        DEBUG_LOG(DEBUG_LEVEL_TRANSFER_LOW_LEVEL, (reu_log, "Exchanging bytes: %x from main $%04X with %x from ext $%05X.", value_from_c64, host_addr, value_from_reu, reu_addr));
+        machine_handle_pending_alarms(0);
+        store_to_reu(reu_addr, value_from_c64);
+        mem_dma_store(host_addr, value_from_reu);
+        wrote = (reu_ba.state != 1);
+        reu_ba_next_cycle();
+        machine_handle_pending_alarms(0);
+        host_addr = (host_addr + host_step) & 0xffff;
+        reu_addr = increment_reu_with_wrap_around(reu_addr, reu_step);
+        len--;
+    }
+    /* the CPU waits for the VIC-II as well */
+    while (reu_ba.state == 1) {
+        reu_ba_next_cycle();
+    }
+    machine_handle_pending_alarms(0);
+    DEBUG_LOG(DEBUG_LEVEL_REGISTER2, (reu_log, "END OF BLOCK"));
+    reu_dma_update_regs(host_addr, reu_addr, ++len, REU_REG_R_STATUS_END_OF_BLOCK);
 }
 
 /*! \brief DMA operation swaping data between host and REU
@@ -1546,9 +1746,11 @@ int reu_dma(int immediate)
 
     if (reu_ba.enabled) {
         /* REU DMA on x64sc */
+        reu_ba.low_at_command = (*(reu_ba.cpu_ba) & ~reu_ba.cpu_ba_mask) != 0;
         /* signal CPU that BA is pulled low */
         *(reu_ba.cpu_ba) |= reu_ba.cpu_ba_mask;
-        reu_ba.delay = 0; reu_ba.last_cycle = 0;
+        reu_ba.delay = 0; reu_ba.last_cycle = 0; reu_ba.state = 0;
+        reu_ba.ram_under_io = reu_ba_ram_under_io();
     } else {
         /* REU DMA on x64 */
         /* start the operation right away */
@@ -1556,6 +1758,23 @@ int reu_dma(int immediate)
     }
 
     return 1;
+}
+
+/*! \brief the VIC-II takes the bus in the cycle in which a transfer would start
+
+  If this is the first cycle with BA low, a 17xx that copies to the C64 writes its
+  first byte there, and once more after the pause. This is what the picture of
+  testprogs/REU/badoublewrite shows.
+*/
+void reu_dma_before_pause(void)
+{
+    if (!reu_ba.enabled || reu_ba.low_at_command) {
+        return;
+    }
+    if ((rec.command & REU_REG_RW_COMMAND_TRANSFER_TYPE_MASK) != REU_REG_RW_COMMAND_TRANSFER_TYPE_FROM_REU) {
+        return;
+    }
+    mem_dma_store(rec.base_computer, read_from_reu(rec.base_reu | (rec.bank_reu << 16)));
 }
 
 void reu_dma_start(void)
@@ -1581,10 +1800,18 @@ void reu_dma_start(void)
             reu_dma_host_to_reu(host_addr, reu_addr, host_step, reu_step, len);
             break;
         case REU_REG_RW_COMMAND_TRANSFER_TYPE_FROM_REU:
-            reu_dma_reu_to_host(host_addr, reu_addr, host_step, reu_step, len);
+            if (reu_ba.enabled) {
+                reu_dma_reu_to_host_sc(host_addr, reu_addr, host_step, reu_step, len);
+            } else {
+                reu_dma_reu_to_host(host_addr, reu_addr, host_step, reu_step, len);
+            }
             break;
         case REU_REG_RW_COMMAND_TRANSFER_TYPE_SWAP:
-            reu_dma_swap(host_addr, reu_addr, host_step, reu_step, len);
+            if (reu_ba.enabled) {
+                reu_dma_swap_sc(host_addr, reu_addr, host_step, reu_step, len);
+            } else {
+                reu_dma_swap(host_addr, reu_addr, host_step, reu_step, len);
+            }
             break;
         case REU_REG_RW_COMMAND_TRANSFER_TYPE_VERIFY:
             reu_dma_compare(host_addr, reu_addr, host_step, reu_step, len);

@@ -129,6 +129,8 @@ static int vbank;
 /* Current memory configuration.  */
 static int mem_config;
 
+static uint8_t mem_dma_read_ba_low(uint16_t addr);
+
 /* Tape sense status: 1 = some button pressed, 0 = no buttons pressed.  */
 static int tape_sense = 0;
 
@@ -246,6 +248,7 @@ void c64_mem_init(void)
 {
     /* Initialize REU BA low interface (FIXME find a better place for this) */
     reu_ba_register(vicii_cycle_reu, vicii_steal_cycles, &maincpu_ba_low_flags, MAINCPU_BA_LOW_REU);
+    reu_ba_register_read(mem_dma_read_ba_low);
 
     /* Initialize CP/M cart BA low interface (FIXME find a better place for this) */
     cpmcart_ba_register(vicii_cycle, vicii_steal_cycles, &maincpu_ba_low_flags, MAINCPU_BA_LOW_VICII);
@@ -594,6 +597,16 @@ uint8_t mem_dma_read(uint16_t addr)
     return _mem_read_tab_ptr[addr >> 8](addr);
 }
 
+
+/* DMA read in a cycle in which BA is low, as a C64 with one of the newer VIC-II
+   does it: the I/O area is not selected then, and the RAM under it is read. */
+static uint8_t mem_dma_read_ba_low(uint16_t addr)
+{
+    if (addr >= 0xd000 && addr <= 0xdfff && c64meminit_io_config[mem_config] == 1) {
+        return mem_ram[addr];
+    }
+    return mem_dma_read(addr);
+}
 
 /* ------------------------------------------------------------------------- */
 

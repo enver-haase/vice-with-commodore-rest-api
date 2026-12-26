@@ -43,14 +43,17 @@ int reu_cmdline_options_init(void);
 
 typedef int reu_ba_check_callback_t (void);
 typedef void reu_ba_steal_callback_t (void);
+typedef uint8_t reu_ba_read_callback_t (uint16_t addr);
 
 void reu_ba_register(reu_ba_check_callback_t *ba_check,
                      reu_ba_steal_callback_t *ba_steal,
                      int *ba_var, int ba_mask);
+void reu_ba_register_read(reu_ba_read_callback_t *ba_low_read);
 
 void reu_reset(void);
 int reu_dma(int immed);
 void reu_dma_start(void);
+void reu_dma_before_pause(void);
 void reu_detach(void);
 int reu_enable(void);
 int reu_disable(void);
