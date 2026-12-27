@@ -156,6 +156,18 @@ pattern.
 
 FIXME: reference screenshot for this test is missing
 
+c5.prg, c6.prg:
+
+like c3.prg, but the RAM under $d020 is set first: to 2 (red) in c5.prg, to
+7 (yellow) in c6.prg. A swap reads $d020, and each swap uses the same ten
+bytes of the REU, so what one swap read is written to $d020 by the next one,
+8 lines further down. Where a read falls in a cycle with BA low, a C64 that
+does not select the I/O area then (see below) gets the byte of the RAM. If the
+two pictures are equal to each other and to c3.prg, the REU read the register;
+if they differ in the color of the bars around the badline, it read the RAM.
+
+FIXME: reference screenshots for these tests are missing
+
 d3.prg:
 
 like c3.prg, but with sprite 7 active in the lines where the dma happens

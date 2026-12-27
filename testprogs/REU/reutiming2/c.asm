@@ -10,8 +10,23 @@
         .dsection data
         .dsection bss
 
+        .weak
+RAMUNDERIO = -1
+        .endweak
+
 start   .section code
         sei
+
+.if RAMUNDERIO >= 0
+        ; put a known byte in the RAM under $d020. A REU that reads $d020 in a
+        ; cycle with BA low may get this byte instead of the border color.
+        lda #$34
+        sta $01
+        lda #RAMUNDERIO
+        sta $d020
+        lda #$37
+        sta $01
+.endif
 
         ; setup userport
         lda #$ff
