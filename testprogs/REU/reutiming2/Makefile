@@ -1,6 +1,6 @@
 
 PROGS=a.prg a2.prg a3.prg a4.prg b.prg b2.prg b3.prg b4.prg b5.prg b6.prg \
-	c.prg c2.prg c3.prg c4.prg c5.prg c6.prg d.prg d2.prg d3.prg d4.prg \
+	c.prg c2.prg c3.prg c4.prg c5.prg c6.prg c5-ntsc.prg c6-ntsc.prg c5-ntscold.prg c6-ntscold.prg d.prg d2.prg d3.prg d4.prg \
 	e.prg e2.prg e3.prg e4.prg e5.prg e6.prg f.prg f2.prg f3.prg f4.prg \
 	g.prg g2.prg g3.prg g4.prg \
 	e-m2.prg e2-m2.prg e3-m2.prg e4-m2.prg e5-m2.prg e6-m2.prg f-m2.prg f2-m2.prg f3-m2.prg f4-m2.prg \
@@ -42,6 +42,14 @@ c5.prg: c.asm
 	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=2 --vice-labels --labels=$@.lbl -a $< -o $@
 c6.prg: c.asm
 	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=7 --vice-labels --labels=$@.lbl -a $< -o $@
+c5-ntsc.prg: c.asm
+	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=2 -DCYCLES=65 --vice-labels --labels=$@.lbl -a $< -o $@
+c6-ntsc.prg: c.asm
+	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=7 -DCYCLES=65 --vice-labels --labels=$@.lbl -a $< -o $@
+c5-ntscold.prg: c.asm
+	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=2 -DCYCLES=64 --vice-labels --labels=$@.lbl -a $< -o $@
+c6-ntscold.prg: c.asm
+	64tass -DSPRITES=0 -DTRANSFERBYTES=10 -DSWAP=1 -DRAMUNDERIO=7 -DCYCLES=64 --vice-labels --labels=$@.lbl -a $< -o $@
 
 d.prg: d.asm
 	64tass -DTRANSFERBYTES=12 -DSWAP=0 --vice-labels --labels=$@.lbl -a $< -o $@

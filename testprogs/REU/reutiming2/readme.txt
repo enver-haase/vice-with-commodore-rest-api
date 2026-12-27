@@ -166,6 +166,12 @@ does not select the I/O area then (see below) gets the byte of the RAM. If the
 two pictures are equal to each other and to c3.prg, the REU read the register;
 if they differ in the color of the bars around the badline, it read the RAM.
 
+c5-ntsc.prg, c6-ntsc.prg, c5-ntscold.prg, c6-ntscold.prg:
+
+c5.prg and c6.prg for NTSC machines: -ntsc for a VIC-II with 65 cycles per
+line (6567R8, 8562), -ntscold for one with 64 (6567R56A). Each transfer starts
+as many cycles before the next badline as in the PAL programs.
+
 FIXME: reference screenshots for these tests are missing
 
 d3.prg:

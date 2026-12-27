@@ -1563,6 +1563,10 @@
 ../REU/reutiming2/,c4.prg,screenshot,20000000,reu512k,vicii-pal
 ../REU/reutiming2/,c5.prg,screenshot,20000000,reu512k,vicii-pal
 ../REU/reutiming2/,c6.prg,screenshot,20000000,reu512k,vicii-pal
+../REU/reutiming2/,c5-ntsc.prg,screenshot,20000000,reu512k,vicii-ntsc
+../REU/reutiming2/,c6-ntsc.prg,screenshot,20000000,reu512k,vicii-ntsc
+../REU/reutiming2/,c5-ntscold.prg,screenshot,20000000,reu512k,vicii-ntscold
+../REU/reutiming2/,c6-ntscold.prg,screenshot,20000000,reu512k,vicii-ntscold
 ../REU/reutiming2/,d.prg,screenshot,20000000,reu512k,vicii-pal
 ../REU/reutiming2/,d2.prg,screenshot,20000000,reu512k,vicii-pal,warn:vicefail
 ../REU/reutiming2/,d3.prg,screenshot,20000000,reu512k,vicii-pal,comment:unverified reference

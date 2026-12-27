@@ -12,6 +12,8 @@
 
         .weak
 RAMUNDERIO = -1
+; cycles per rasterline: 63 (PAL), 65 (NTSC) or 64 (old NTSC, 6567R56A)
+CYCLES = 63
         .endweak
 
 start   .section code
@@ -104,7 +106,15 @@ loop    lda #$13
 e       ldx #8
 s       dex
         bne s
+.if CYCLES == 64
+        bit $ea
+        bit $eaea
+.else
         cmp (0,x)
+.endif
+.if CYCLES == 65
+        nop
+.endif
         dey
         bne -
         .endp
@@ -133,6 +143,20 @@ s       dex
 -       dex
         bne -
         nop
+
+        ; 11 rasterlines pass from the stabilized loop to the first transfer:
+        ; make up for their extra cycles, to start in the same cycle of the line
+.if CYCLES == 65
+        .rept 11
+        nop
+        .next
+.endif
+.if CYCLES == 64
+        .rept 4
+        nop
+        .next
+        bit $ea
+.endif
 
         ldy #25
 lp2
@@ -178,6 +202,10 @@ reu2    .byte %10010010
         bit $eaea
 .endif
 .endif
+        ; one transfer per 8 rasterlines, plus one cycle
+        .rept (CYCLES - 63) * 4
+        nop
+        .next
         dey
         bne lp2
 
